@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
+import nextConfig from "../next.config.ts";
 import { agentRedirects } from "./agent-redirects.ts";
 import { SKILL_NAME, skillFile, skillNotFound } from "./agent-runbook.ts";
 
@@ -38,13 +39,25 @@ function mistakes(rules: typeof agentRedirects) {
   ];
 }
 
-/** True for an address that a route in app/ or the skill folder answers with 200. */
+/** Folders in app/ like (marketing), which are not part of the address. */
+const GROUPS = ["", ...readdirSync("app").filter(name => /^\(.+\)$/.test(name)).map(name => `/${name}`)];
+
+/** True for an address that a route, a page, a file in public/ or the skill folder answers with 200. */
 function exists(address: string) {
   const skill = /^\/\.well-known\/(?:skills|agent-skills)\/(.+)$/.exec(address)?.[1];
   if (skill === "index.json") return true;
   if (skill) return skill.startsWith(`${SKILL_NAME}/`) && skillFile(skill.slice(SKILL_NAME.length + 1), base) !== null;
-  return existsSync(`app${address}/route.ts`);
+  return existsSync(`public${address}`) || GROUPS.some(group => ["route.ts", "page.tsx"].some(file => existsSync(`app${group}${address}/${file}`)));
 }
+
+test("the check for existing addresses knows routes, pages and public files", () => {
+  for (const address of ["/llms.txt", "/pricing", "/sw-dev.js"]) assert.ok(exists(address), address);
+  assert.ok(!exists("/no-such-page"));
+});
+
+test("next.config.ts uses the redirects", async () => {
+  assert.deepEqual(await nextConfig.redirects?.(), agentRedirects);
+});
 
 test("each guessed address redirects once, for now, to an address that exists", () => {
   // Next.js matches sources without case, so compare them the same way.
@@ -76,4 +89,11 @@ test("a wrong address in a skills folder lists addresses that exist", () => {
     for (const link of links) assert.ok(exists(link.slice(base.length)), link);
     assert.ok(links[0].includes(`/${registry}/`) && links[1].includes(`/${registry}/`));
   }
+});
+
+test("the skills route sends that help with a 404, and only for the two skills folders", () => {
+  const route = readFileSync("app/.well-known/[registry]/[...path]/route.ts", "utf8");
+  assert.match(route, /new Response\(skillNotFound\(env\.baseUrl, registry\), \{ status: 404,/);
+  assert.match(route, /const REGISTRIES = \["skills", "agent-skills"\];/);
+  assert.match(route, /if \(!REGISTRIES\.includes\(registry\)\) return new Response\("Not found", \{ status: 404 \}\);/);
 });
