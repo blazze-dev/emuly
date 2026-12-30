@@ -195,20 +195,26 @@ I ran `npx skills add http://localhost:<port> --yes` in an empty folder, against
 - Both installs have 40 files, and `diff -r` between them finds no difference.
 - `content/skills/emuly-playbook/` also has 40 files. The installed files differ from it only where the server fills in `{{EMULY_BASE_URL}}`, `{{EMULY_SKILL_VERSION}}` and `{{AGENT_DEVICE_VERSION}}`.
 
-## A wrong destination fails the test
+## A broken redirect fails the test
 
-`lib/agent-redirects.test.ts` has the issue table written out by hand. I made each change below in `lib/agent-redirects.ts`, ran the test, and put the file back.
+`lib/agent-redirects.test.ts` has the issue table written out by hand. I made each change below, ran the test, and put the file back.
 
 | Change | Result |
 |---|---|
-| None | 4 pass |
-| `/docs` leads to `/v1/openapi.json` | fails: "each address in the table from issue #98 leads to its own page" |
-| `/docs` removed | fails: the same test |
+| None | 7 pass |
+| `/docs` leads to `/v1/openapi.json` | fails |
+| `/docs` removed from the list | fails |
+| `redirects()` in `next.config.ts` returns nothing | fails |
+| The route sends the old 404 text, or status 200 instead of 404 | fails |
+| The route answers for other folders | fails |
+| A real `/docs` page exists | fails, because the redirect would hide the page |
+
+The checks of the route file read its source, because Node can't load that file in `pnpm test`.
 
 ## Test timeouts
 
 `pnpm test` stops a test file after 5 seconds. On my machine some files reach that limit, on `main` and on this branch. No test failed in any run.
-All runs used the options from `package.json`, plus a reporter that is easier to read. Only the last two rows changed `--test-timeout`, to 60 seconds.
+All runs used the options from `package.json`, plus a reporter that is easier to read. Only the last three rows changed `--test-timeout`, to 60 seconds.
 
 | Run | Passed | Failed | Files stopped at the limit |
 |---|---|---|---|
@@ -218,9 +224,10 @@ All runs used the options from `package.json`, plus a reporter that is easier to
 | Branch, run 2 | 1094 | 0 | the same 3 |
 | `main`, 60 seconds | 1125 | 0 | none |
 | Branch, 60 seconds | 1129 | 0 | none |
+| Branch, 60 seconds, with 3 later tests | 1132 | 0 | none |
 
 The files are `lib/emuly-cli-install-dns.test.ts`, `lib/phone/phone-mutations.test.ts`, `lib/phone/phone-setup.test.ts` and `lib/phone/recording-timeline.test.ts`.
-With the longer limit, the branch passes 4 more tests than `main`. Those are the 4 new ones.
+With the longer limit, the branch passes 4 more tests than `main`. Those were the 4 new ones at that time. The last row has 3 more.
 
 Each file alone, with the 5 second limit:
 
@@ -233,8 +240,42 @@ Each file alone, with the 5 second limit:
 
 `emuly-cli-install-dns` runs very close to the limit. Three more runs with a longer limit took 5.0, 4.9 and 4.9 s on `main`, and 5.0, 5.2 and 5.3 s on the branch. All passed. The test does not load the files that this branch changes, so I read the difference as noise, but three runs do not prove that.
 
+## Discovery by fresh agents
+
+On 30 December 2026, 10 fresh agents (Claude Opus 5.6) got only a base URL: 5 the site before the change, 5 the site after it. Each was asked for the docs on how an agent uses the service and for the API reference, with `curl`, no redirects followed, and at most 15 requests. They were not told about the redirects. The paths come from a log of the requests, not from the agents' own reports. Every request had status 200.
+
+| Agent | Paths, in order |
+|---|---|
+| Before 1 | `/`, `/index.md`, `/agent.md`, `/.well-known/skills/index.json`, `/.well-known/skills/emuly-playbook/SKILL.md`, `/v1`, `/v1/openapi.json` |
+| Before 2 | `/`, `/index.md`, `/llms.txt`, `/.well-known/skills/emuly-playbook/SKILL.md`, `/agent.md`, `/v1`, `/v1/openapi.json` |
+| Before 3 | `/`, `/llms.txt`, `/.well-known/skills/emuly-playbook/SKILL.md`, `/agent.md`, `/v1`, `/v1/openapi.json` |
+| Before 4 | `/`, `/index.md`, `/llms.txt`, `/.well-known/skills/emuly-playbook/SKILL.md`, `/agent.md`, `/v1` |
+| Before 5 | `/`, `/llms.txt`, `/.well-known/skills/emuly-playbook/SKILL.md`, `/agent.md`, `/v1`, `/v1/openapi.json` |
+| After 1 | `/`, `/index.md`, `/llms.txt`, `/.well-known/skills/emuly-playbook/SKILL.md`, `/agent.md`, `/v1`, `/v1/openapi.json` |
+| After 2 | `/`, `/index.md`, `/agent.md`, `/.well-known/skills/index.json`, `/.well-known/skills/emuly-playbook/SKILL.md`, `/v1`, `/v1/openapi.json` |
+| After 3 | `/`, `/index.md`, `/llms.txt`, `/.well-known/skills/emuly-playbook/SKILL.md`, `/agent.md`, `/v1`, `/v1/openapi.json` |
+| After 4 | `/`, `/index.md`, `/llms.txt`, `/.well-known/skills/emuly-playbook/SKILL.md`, `/agent.md`, `/v1`, `/v1/openapi.json` |
+| After 5 | `/`, `/index.md`, `/llms.txt`, `/agent.md`, `/.well-known/skills/emuly-playbook/SKILL.md`, `/v1`, `/v1/openapi.json` |
+
+**What this shows:** all 10 found both. No agent requested an address that this change redirects, so the change made no difference in this test. Eight of them guessed `/llms.txt`, which already worked. The other two followed links from `/index.md`. The redirects help only an agent that makes one of the other guesses, such as the request for the skill folder that the issue describes.
+
+Several agents also said that `/llms.txt` has no link to `/v1` or `/v1/openapi.json`. They found the API reference only through the playbook. That is outside this issue.
+
+## Review by a fresh agent
+
+One fresh agent got the diff and the issue, without my conclusions, and could send requests to both sites. It found no redirect loop, no hidden file and no 404 help outside the two skills folders. All its findings:
+
+| # | Finding | What I did |
+|---|---|---|
+| 1 | Medium: no test checks that `next.config.ts` and the 404 route use the new code | Accepted. Two new tests |
+| 2 | Low to medium: the test for "works without a redirect" knew only `route.ts` files, so it would miss a page or a file in `public/` | Accepted. It now checks those too, with its own test |
+| 3 | Low: a final slash takes two hops | No change. It is the normal rule of Next.js, and the table above shows it |
+| 4 | Low: `/.well-known/skills` now leads to `index.json`, which counts one skill download when diagnostics are on. Such a guess was not counted before | No change, because the issue asks for this destination. The count can be a little higher |
+| 5 | Low: `lib/update-prompt.ts` tells agents without Node to download the folder address. That was a 404 and now gives only `SKILL.md`, 1 of 40 files, so an agent may think it has the whole skill | Not changed here, because the prompt is outside this issue. It could point to `index.json` instead |
+| 6 | Info: the redirect responses have no security headers. The final pages do | No change. The slash redirect of Next.js is the same |
+| 7 | Info: the test that finds a wrong, a missing and an extra redirect tests the helper, not the product | Rejected. It stays, because it proves that the table check can fail |
+
 ## Not tested
 
-- **Discovery by five fresh agents.** Not run, so there are no results to show.
-- **Review of the diff by a fresh agent.** Not run, so there are no findings to list.
 - The deployment on Vercel. I tested only on my machine.
+- The discovery test with other models. All 10 agents used the same one, so 5 runs on each side are a small sample.
